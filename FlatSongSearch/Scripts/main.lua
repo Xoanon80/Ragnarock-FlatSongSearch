@@ -391,14 +391,36 @@ local function getSongInfo(songId, song)
     return songInfo
 end
 
+local function parseQuery(term)
+    local query = { phrase = toSearchText(term), words = {}, longestWord = "" }
+    for word in term:gmatch("%S+") do
+        query.words[#query.words + 1] = toSearchText(word)
+        if #word > #query.longestWord then query.longestWord = word end
+    end
+    return query
+end
+
+local function containsAllWords(text, words)
+    for _, word in ipairs(words) do
+        if not text:find(word, 1, true) then return false end
+    end
+    return true
+end
+
 local function isLiveFolder(category)
     local folderName = toText(category:GetId()):match("([^/\\|]+)$")
     return folderName ~= nil and liveFolders[folderName:lower()] == true
 end
 
-local function addDiskHits(manager, category, term, hitsById)
-    local result = manager:SearchSongCategoryContent(category, term)
-    for songId, song in pairs(result.m_songs) do hitsById[toText(unwrap(songId))] = unwrap(song) end
+-- The game only finds exact phrases, so it searches for one word and the other words are checked here.
+local function addDiskHits(manager, category, query, hitsById)
+    local result = manager:SearchSongCategoryContent(category, query.longestWord)
+    for idParameter, songParameter in pairs(result.m_songs) do
+        local songId, song = toText(unwrap(idParameter)), unwrap(songParameter)
+        if #query.words == 1 or containsAllWords(getSongInfo(songId, song).text, query.words) then
+            hitsById[songId] = song
+        end
+    end
 end
 
 local function isRootFolder(category)
@@ -421,7 +443,7 @@ local function forEachSongInFolder(manager, category, callback)
     end)
 end
 
-local function addLiveFolderHits(manager, term, hitsById)
+local function addLiveFolderHits(manager, query, hitsById)
     local liveCategories = {}
     if isLiveFolder(currentCategory) then
         liveCategories[1] = currentCategory
@@ -433,15 +455,14 @@ local function addLiveFolderHits(manager, term, hitsById)
             end
         end)
     end
-    for _, category in ipairs(liveCategories) do addDiskHits(manager, category, term, hitsById) end
+    for _, category in ipairs(liveCategories) do addDiskHits(manager, category, query, hitsById) end
     return #liveCategories
 end
 
-local function addMemoryHits(manager, term, hitsById, statistics)
-    local searchText = toSearchText(term)
+local function addMemoryHits(manager, query, hitsById, statistics)
     forEachSongInFolder(manager, currentCategory, function(songId, song)
         statistics.songs = statistics.songs + 1
-        if getSongInfo(songId, song).text:find(searchText, 1, true) then hitsById[songId] = song end
+        if containsAllWords(getSongInfo(songId, song).text, query.words) then hitsById[songId] = song end
     end)
 end
 
@@ -506,17 +527,28 @@ local function removeDeletedSongs(hits)
     return isFileCheckProven and existing or hits
 end
 
+-- Hits with the exact phrase win, scattered words only count if the phrase is found nowhere.
+local function preferExactPhrase(hits, query)
+    if #query.words == 1 then return hits end
+    local exactHits = {}
+    for _, hit in ipairs(hits) do
+        if getSongInfo(hit.id, hit.song).text:find(query.phrase, 1, true) then exactHits[#exactHits + 1] = hit end
+    end
+    return #exactHits > 0 and exactHits or hits
+end
+
 local function collectHits(manager, term, useDisk)
+    local query = parseQuery(term)
     local hitsById = {}
     local statistics = { songs = 0, liveFolders = 0 }
     local memorySucceeded = not useDisk and tryRun("search in memory", function()
-        addMemoryHits(manager, term, hitsById, statistics)
-        statistics.liveFolders = addLiveFolderHits(manager, term, hitsById)
+        addMemoryHits(manager, query, hitsById, statistics)
+        statistics.liveFolders = addLiveFolderHits(manager, query, hitsById)
     end)
     if not memorySucceeded or (statistics.songs == 0 and statistics.liveFolders == 0) then
         hitsById = {}
         local diskSucceeded = tryRun("search on disk", function()
-            addDiskHits(manager, currentCategory, term, hitsById)
+            addDiskHits(manager, currentCategory, query, hitsById)
         end)
         if not diskSucceeded then return nil end
     end
@@ -525,7 +557,7 @@ local function collectHits(manager, term, useDisk)
     for songId, song in pairs(hitsById) do hits[#hits + 1] = { id = songId, song = song } end
     local checkSucceeded, checkedHits = tryRun("check files", function() return removeDeletedSongs(hits) end)
     if checkSucceeded then hits = checkedHits end
-    return hits
+    return preferExactPhrase(hits, query)
 end
 
 local function performSearch(term, useDisk)

@@ -4,7 +4,7 @@ The VR version of Ragnarock has a song search, the Flat version does not. This m
 
 # Features
 
-- Search songs by title or artist with your keyboard (`Ctrl + F`)
+- Search songs by title, artist or both with your keyboard (`Ctrl + F`), for example `artist title`
 - Searches the current folder including all subfolders
 - Fast: songs are searched in memory instead of on disk
 - Live folders: selected folders (e.g. song requests) are read from disk, new songs show up right away
